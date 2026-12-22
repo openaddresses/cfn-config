@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
-import Sinon from 'sinon';
+import * as Sinon from 'sinon';
 import { Commands, CommandContext, Operations } from '../lib/commands.js';
 import Prompt from '../lib/prompt.js';
 import { Template } from '../lib/template.js';
 
-afterEach(() => Sinon.restore());
+afterEach(() => {
+    Sinon.restore();
+});
 
 const client = {
     region: 'us-east-1',

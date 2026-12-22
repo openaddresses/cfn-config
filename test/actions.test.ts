@@ -1,7 +1,7 @@
 import fs from 'fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import Sinon from 'sinon';
+import * as Sinon from 'sinon';
 import Actions from '../lib/actions.js';
 import {
     CloudFormationClient,
@@ -221,9 +221,9 @@ test('[actions.diff] unexpected describeChangeSet error', async () => {
             return Promise.resolve({ Id: 'changeset:arn' })
         } else if (command instanceof DescribeChangeSetCommand) {
             return Promise.reject(new Error('unexpected'));
-        } else {
-            return Promise.reject(new Error('Test Error - Unexpected Command'));
         }
+
+        return Promise.reject(new Error('Test Error - Unexpected Command'));
     });
 
     const actions = new Actions({
@@ -295,9 +295,9 @@ test('[actions.diff] changeset failed to create', async () => {
                     HookStatusReason: 'Wildcard actions are not permitted'
                 }]
             });
-        } else {
-            return Promise.reject(new Error('Test Error - Unexpected Command'));
         }
+
+        return Promise.reject(new Error('Test Error - Unexpected Command'));
     });
 
     const actions = new Actions({
@@ -352,9 +352,9 @@ test('[actions.diff] changeset failed and DescribeEvents unavailable', async () 
             });
         } else if (command instanceof DescribeEventsCommand) {
             return Promise.reject(new Error('User is not authorized to perform: cloudformation:DescribeEvents'));
-        } else {
-            return Promise.reject(new Error('Test Error - Unexpected Command'));
         }
+
+        return Promise.reject(new Error('Test Error - Unexpected Command'));
     });
 
     const actions = new Actions({
@@ -783,7 +783,6 @@ test('[actions.delete] stack does not exist', async () => {
                 code: 'ValidationError'
             });
             throw err;
-            return Promise.reject(err);
         }
     });
 
@@ -1299,7 +1298,8 @@ test('[actions.saveTemplate] us-east-1', async () => {
 test('[actions.saveTemplate] needs whitespace removal', async () => {
     const url = 'https://my-bucket.s3.us-east-1.amazonaws.com/cirjpj94c0000s5nzc1j452o7-my-stack.template.json';
     // @ts-expect-error Untyped Code
-    const template = (await import('./fixtures/huge-template.js')).default;
+    const imported = await import('./fixtures/huge-template.js') as { default: Record<string, unknown> };
+    const template = imported.default;
 
     Sinon.stub(S3.S3Client.prototype, 'send').callsFake((command) => {
         if (command instanceof S3.PutObjectCommand) {

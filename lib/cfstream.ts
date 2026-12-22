@@ -16,18 +16,17 @@ export interface CFStreamInput {
     lastEventId?: string;
 }
 
-export default function(stackName: string, options?: CFStreamInput) {
-    if (!options) options = {};
+export default function(stackName: string, options: CFStreamInput = {}) {
     const cfn = new CloudFormationClient(options);
 
     const stream = new Readable({ objectMode: true });
-    const pollInterval = options.pollInterval || 10000;
+    const pollInterval = options.pollInterval === undefined || options.pollInterval === 0 ? 10000 : options.pollInterval;
     const seen = new Map();
 
-    let describing = false,
-        complete = false,
-        stackId = stackName,
-        events: object[] = [];
+    let describing = false;
+    let complete = false;
+    let stackId = stackName;
+    let events: object[] = [];
 
 
     if (options.lastEventId) {
@@ -36,7 +35,7 @@ export default function(stackName: string, options?: CFStreamInput) {
 
     stream._read = function() {
         if (describing || complete) return;
-        describeStack();
+        void describeStack();
     };
 
     async function describeEvents(nextToken?: string) {
@@ -51,9 +50,11 @@ export default function(stackName: string, options?: CFStreamInput) {
             }));
             describing = false;
 
+            const stackEvents = data.StackEvents ?? [];
+
             let i;
-            for (i = 0; i < (data.StackEvents || []).length; i++) {
-                const event = (data.StackEvents || [])[i];
+            for (i = 0; i < stackEvents.length; i++) {
+                const event = stackEvents[i];
 
                 // Assuming StackEvents are in strictly reverse chronological order,
                 // stop reading events once we reach one we've seen already.
@@ -75,14 +76,14 @@ export default function(stackName: string, options?: CFStreamInput) {
             }
 
             // If we did not find an event on this page we had already seen, paginate.
-            if (i === (data.StackEvents || []).length && data.NextToken) {
-                describeEvents(data.NextToken);
+            if (i === stackEvents.length && data.NextToken) {
+                void describeEvents(data.NextToken);
             }
 
             // We know that the update is complete, whatever we have in the events
             // array represents the last few events to stream.
             else if (complete) {
-                events.reverse().forEach((ev) => stream.push(ev));
+                for (const ev of events.toReversed()) stream.push(ev);
                 stream.push(null);
             }
 
@@ -90,12 +91,12 @@ export default function(stackName: string, options?: CFStreamInput) {
             // pages to scan. DescribeStack in order to check again to see if the
             // update has completed.
             else {
-                setTimeout(describeStack, pollInterval);
-                events.reverse().forEach((ev) => stream.push(ev));
+                setTimeout(() => { void describeStack(); }, pollInterval);
+                for (const ev of events.toReversed()) stream.push(ev);
                 events = [];
             }
         } catch (err) {
-            return stream.emit('error', err);
+            stream.emit('error', err);
         }
     }
 
@@ -108,18 +109,22 @@ export default function(stackName: string, options?: CFStreamInput) {
             }));
             describing = false;
 
-            if (!data.Stacks?.length) return stream.emit('error', new Error('Could not describe stack: ' + stackName));
+            const stack = data.Stacks?.[0];
+            if (!stack) {
+                stream.emit('error', new Error('Could not describe stack: ' + stackName));
+                return;
+            }
 
-            stackId = data.Stacks[0].StackId ?? stackId;
+            stackId = stack.StackId ?? stackId;
 
-            if (/COMPLETE$/.test(data.Stacks[0].StackStatus ?? '')) {
+            if ((stack.StackStatus ?? '').endsWith('COMPLETE')) {
                 complete = true;
-                describeEvents();
+                void describeEvents();
             } else {
-                setTimeout(describeEvents, pollInterval);
+                setTimeout(() => { void describeEvents(); }, pollInterval);
             }
         } catch (err) {
-            return stream.emit('error', err);
+            stream.emit('error', err);
         }
     }
 

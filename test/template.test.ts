@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import TemplateReader, { Template } from '../lib/template.js';
+import type { CloudFormationTemplate } from '../lib/template.js';
 import fs from 'node:fs';
-import Sinon from 'sinon';
+import * as Sinon from 'sinon';
 import S3 from '@aws-sdk/client-s3';
 
 type ErrorWithCode = Error & {
     code: string;
 };
 
-const expected = JSON.parse(String(fs.readFileSync(new URL('./fixtures/template.json', import.meta.url))));
+const expected = JSON.parse(String(fs.readFileSync(new URL('./fixtures/template.json', import.meta.url)))) as CloudFormationTemplate;
 
 test('[template.read] local file does not exist', async () => {
     try {
@@ -214,7 +215,7 @@ test('[template.read] S3 JSON', async () => {
     Sinon.stub(S3.S3Client.prototype, 'send').callsFake((command) => {
         if (command instanceof S3.GetObjectCommand) {
             assert.deepEqual(command.input, { Bucket: 'my', Key: 'template' }, 'requested correct S3 object');
-            return Promise.resolve({ Body: new Buffer(JSON.stringify(expected)) });
+            return Promise.resolve({ Body: Buffer.from(JSON.stringify(expected)) });
         } else if (command instanceof S3.GetBucketLocationCommand) {
             assert.deepEqual(command.input, { Bucket: 'my' }, 'requested bucket location');
             return Promise.resolve({ LocationConstraint: '' });
@@ -302,8 +303,7 @@ test('[template.questions] no parameters', () => {
 
 test('[template.questions] reject defaults that are not in a list of allowed values', () => {
     const parameters = { List: { Type: 'String', AllowedValues: ['one', 'two'] } };
-    const overrides = new Map();
-    overrides.set('defaults', { List: 'three' });
+    const overrides = new Map([['List', 'three']]);
 
     const tr = new TemplateReader({
         region: 'us-east-1',

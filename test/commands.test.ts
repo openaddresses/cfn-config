@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import Sinon from 'sinon';
+import * as Sinon from 'sinon';
 import {
     Commands,
 } from '../lib/commands.js';

@@ -1,4 +1,3 @@
-import url from 'url';
 import type { CFNConfigClient } from '../index.js';
 import crypto from 'crypto';
 import stream from 'stream';
@@ -10,6 +9,7 @@ import type {
     Tag,
     Change,
     Parameter,
+    StackEvent,
     OperationEvent,
     CreateChangeSetCommandInput,
     DescribeChangeSetCommandOutput,
@@ -30,27 +30,30 @@ import {
 } from '@aws-sdk/client-cloudformation';
 
 import S3 from '@aws-sdk/client-s3';
-import 'colors';
+import colorize from 'colors';
 
-const colors = new Map();
-colors.set('CREATE_IN_PROGRESS', 'yellow');
-colors.set('CREATE_FAILED', 'red');
-colors.set('CREATE_COMPLETE', 'green');
-colors.set('DELETE_IN_PROGRESS', 'yellow');
-colors.set('DELETE_FAILED', 'red');
-colors.set('DELETE_COMPLETE', 'grey');
-colors.set('DELETE_SKIPPED', 'red');
-colors.set('UPDATE_IN_PROGRESS', 'yellow');
-colors.set('UPDATE_COMPLETE_CLEANUP_IN_PROGRESS', 'yellow');
-colors.set('UPDATE_FAILED', 'red');
-colors.set('UPDATE_COMPLETE', 'green');
-colors.set('ROLLBACK_IN_PROGRESS', 'red');
-colors.set('ROLLBACK_COMPLETE', 'red');
-colors.set('ROLLBACK_FAILED', 'red');
-colors.set('UPDATE_ROLLBACK_COMPLETE', 'gray');
-colors.set('UPDATE_ROLLBACK_FAILED', 'red');
-colors.set('UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS', 'yellow');
-colors.set('UPDATE_ROLLBACK_IN_PROGRESS', 'yellow');
+type StatusColor = 'yellow' | 'red' | 'green' | 'grey' | 'gray';
+
+const colors = new Map<string, StatusColor>([
+    ['CREATE_IN_PROGRESS', 'yellow'],
+    ['CREATE_FAILED', 'red'],
+    ['CREATE_COMPLETE', 'green'],
+    ['DELETE_IN_PROGRESS', 'yellow'],
+    ['DELETE_FAILED', 'red'],
+    ['DELETE_COMPLETE', 'grey'],
+    ['DELETE_SKIPPED', 'red'],
+    ['UPDATE_IN_PROGRESS', 'yellow'],
+    ['UPDATE_COMPLETE_CLEANUP_IN_PROGRESS', 'yellow'],
+    ['UPDATE_FAILED', 'red'],
+    ['UPDATE_COMPLETE', 'green'],
+    ['ROLLBACK_IN_PROGRESS', 'red'],
+    ['ROLLBACK_COMPLETE', 'red'],
+    ['ROLLBACK_FAILED', 'red'],
+    ['UPDATE_ROLLBACK_COMPLETE', 'gray'],
+    ['UPDATE_ROLLBACK_FAILED', 'red'],
+    ['UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS', 'yellow'],
+    ['UPDATE_ROLLBACK_IN_PROGRESS', 'yellow']
+]);
 
 export interface ChangeSetDetail {
     id: string;
@@ -84,6 +87,15 @@ class ChangeSetNotExecutableError extends Error {
     status?: string;
     execution?: string;
     reason?: string;
+}
+
+function errorMessage(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+}
+
+function errorCode(err: unknown): unknown {
+    if (typeof err !== 'object' || err === null || !('code' in err)) return undefined;
+    return err.code;
 }
 
 /**
@@ -121,11 +133,11 @@ export default class Actions {
         try {
             await cfn.send(new CreateChangeSetCommand(changeSetParameters));
         } catch (err) {
-            throw new Actions.CloudFormationError(err.message);
+            throw new Actions.CloudFormationError(errorMessage(err));
         }
 
         try {
-            const data = await describeChangeset(cfn, name, changeSetParameters.ChangeSetName!);
+            const data = await describeChangeset(cfn, name, changeSetParameters.ChangeSetName);
 
             const details: ChangeSetDetail = {
                 id: data.ChangeSetName ?? '',
@@ -149,12 +161,12 @@ export default class Actions {
 
             if (data.Status === 'FAILED') {
                 details.reason = data.StatusReason;
-                details.failures = await describeFailures(cfn, name, changeSetParameters.ChangeSetName!);
+                details.failures = await describeFailures(cfn, name, changeSetParameters.ChangeSetName);
             }
 
             return details;
         } catch (err) {
-            throw new Actions.CloudFormationError(err.message);
+            throw new Actions.CloudFormationError(errorMessage(err));
         }
     }
 
@@ -171,7 +183,7 @@ export default class Actions {
         try {
             data = await describeChangeset(cfn, name, changesetId);
         } catch (err) {
-            throw new Actions.CloudFormationError(err.message);
+            throw new Actions.CloudFormationError(errorMessage(err));
         }
 
         if (data.ExecutionStatus !== 'AVAILABLE') {
@@ -188,10 +200,8 @@ export default class Actions {
                 ChangeSetName: changesetId
             }));
         } catch (err) {
-            throw new Actions.CloudFormationError(err.message);
+            throw new Actions.CloudFormationError(errorMessage(err));
         }
-
-        return;
     }
 
     /**
@@ -209,10 +219,8 @@ export default class Actions {
                 ...(roleArn ? { RoleARN: roleArn } : {})
             }));
         } catch (err) {
-            throw new Actions.CloudFormationError(err.message);
+            throw new Actions.CloudFormationError(errorMessage(err));
         }
-
-        return;
     }
 
     /**
@@ -224,13 +232,14 @@ export default class Actions {
         return new Promise((resolve, reject) => {
             const events = eventStream(StackName, { ...this.client })
                 .on('error', (err: Error) => {
-                    return reject(new Actions.CloudFormationError(err.message));
+                    reject(new Actions.CloudFormationError(err.message));
                 });
 
             const stringify = new stream.Transform({ objectMode: true });
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            stringify._transform = (event: any, enc: BufferEncoding, cb: stream.TransformCallback) => {
-                let msg = event.ResourceStatus[colors.get(event.ResourceStatus)] + ' ' + event.LogicalResourceId;
+            stringify._transform = (event: StackEvent, enc: BufferEncoding, cb: stream.TransformCallback) => {
+                const status = String(event.ResourceStatus);
+                const color = colors.get(status);
+                let msg = (color ? colorize[color](status) : 'undefined') + ' ' + event.LogicalResourceId;
                 if (event.ResourceStatusReason) msg += ': ' + event.ResourceStatusReason;
                 cb(null, currentTime() + ' ' + this.client.region + ': ' + msg + '\n');
             };
@@ -251,10 +260,8 @@ export default class Actions {
         try {
             await cfn.send(new CancelUpdateStackCommand({ StackName }));
         } catch (err) {
-            throw new Actions.CloudFormationError(err.message);
+            throw new Actions.CloudFormationError(errorMessage(err));
         }
-
-        return;
     }
 
     /**
@@ -268,10 +275,8 @@ export default class Actions {
         try {
             await cfn.send(new ValidateTemplateCommand({ TemplateURL }));
         } catch (err) {
-            throw new Actions.CloudFormationError(err.message);
+            throw new Actions.CloudFormationError(errorMessage(err));
         }
-
-        return;
     }
 
     /**
@@ -300,14 +305,12 @@ export default class Actions {
         try {
             await s3.send(new S3.PutObjectCommand(params));
         } catch (err) {
-            if (err.code === 'NoSuchBucket') {
+            if (errorCode(err) === 'NoSuchBucket') {
                 throw new Actions.BucketNotFoundError(`S3 bucket ${bucket} not found in ${region}`);
             } else {
-                throw new Actions.S3Error(err.message);
+                throw new Actions.S3Error(errorMessage(err));
             }
         }
-
-        return;
     }
 
     /**
@@ -317,9 +320,9 @@ export default class Actions {
      * @param templateBody - the CloudFormation template as a JSON string
      */
     async saveTemplate(templateUrl: string, templateBody: string) {
-        const uri = url.parse(templateUrl);
+        const host = URL.canParse(templateUrl) ? new URL(templateUrl).host : '';
 
-        const regionMatch = (uri.host ?? '').match(/\.s3\.(dualstack\.)?(.*?)\.amazonaws\.com/);
+        const regionMatch = host.match(/\.s3\.(dualstack\.)?(.*?)\.amazonaws\.com/);
         const region = regionMatch ? regionMatch[2] : 'us-east-1';
 
         // If the template is too large, remove excess whitespace/indentation
@@ -338,10 +341,10 @@ export default class Actions {
         } catch (err) {
             console.error(err);
 
-            if (err.code === 'NoSuchBucket') {
+            if (errorCode(err) === 'NoSuchBucket') {
                 throw new Actions.BucketNotFoundError(`S3 bucket ${params.Bucket} not found in ${region}`);
             } else {
-                throw new Actions.S3Error(err.message);
+                throw new Actions.S3Error(errorMessage(err));
             }
         }
     }
@@ -360,7 +363,7 @@ export default class Actions {
 
         let host = `https://${bucket}.s3.dualstack.${region}.amazonaws.com`;
 
-        if (region.match(/^cn-/)) {
+        if (region.startsWith('cn-')) {
             host = host + '.cn';
         }
 
@@ -381,26 +384,26 @@ async function describeChangeset(cfn: CloudFormationClient, name: string, change
     let changesetDescriptions;
     let changes: Change[] = [];
 
-    let nextToken: string | boolean = true;
-    do {
+    let nextToken: string | undefined;
+    for (;;) {
         const data: DescribeChangeSetCommandOutput = await cfn.send(new DescribeChangeSetCommand({
             ChangeSetName: changesetId,
             StackName: name,
-            NextToken: typeof nextToken === 'string' ? nextToken : undefined
+            NextToken: nextToken
         }));
 
         changesetDescriptions = data;
 
         if (data.Status === 'CREATE_COMPLETE' || data.Status === 'FAILED' || data.Status === 'DELETE_COMPLETE') {
-            changes = changes.concat(data.Changes || []);
+            changes = changes.concat(data.Changes ?? []);
             if (!data.NextToken) break;
         }
 
-        nextToken = data.NextToken || true;
-        if (nextToken) await sleep(1000);
-    } while (nextToken);
+        nextToken = data.NextToken === '' ? undefined : data.NextToken;
+        await sleep(1000);
+    }
 
-    if (changes.length) changesetDescriptions.Changes = changes;
+    if (changes.length > 0) changesetDescriptions.Changes = changes;
     return changesetDescriptions;
 }
 
@@ -435,13 +438,16 @@ async function describeFailures(cfn: CloudFormationClient, name: string, changes
 
     return events
         .filter((event) => event.EventType !== 'STACK_EVENT' && event.EventType !== 'PROGRESS_EVENT')
-        .map((event) => ({
-            name: event.LogicalResourceId ?? '',
-            type: event.ResourceType ?? '',
-            check: event.ValidationName ?? event.HookType ?? event.EventType ?? '',
-            reason: event.ValidationStatusReason ?? event.HookStatusReason ?? event.ResourceStatusReason ?? '',
-            ...(event.ValidationPath ? { path: event.ValidationPath } : {})
-        }));
+        .map((event) => {
+            const failure: ChangeSetFailure = {
+                name: event.LogicalResourceId ?? '',
+                type: event.ResourceType ?? '',
+                check: event.ValidationName ?? event.HookType ?? event.EventType ?? '',
+                reason: event.ValidationStatusReason ?? event.HookStatusReason ?? event.ResourceStatusReason ?? ''
+            };
+            if (event.ValidationPath) failure.path = event.ValidationPath;
+            return failure;
+        });
 }
 
 function sleep(ms: number): Promise<undefined> {
@@ -473,24 +479,26 @@ function changeSet(
     Tags: Tag[] = [],
     driftAware = false,
     roleArn?: string
-): CreateChangeSetCommandInput {
+): CreateChangeSetCommandInput & { ChangeSetName: string } {
     const ChangeSetName = 'a' + crypto.randomBytes(16).toString('hex');
 
-    const base: CreateChangeSetCommandInput = {
+    const Capabilities: Capability[] = [
+        Capability.CAPABILITY_IAM,
+        Capability.CAPABILITY_NAMED_IAM
+    ];
+    if (expand) Capabilities.push(Capability.CAPABILITY_AUTO_EXPAND);
+
+    const base: CreateChangeSetCommandInput & { ChangeSetName: string } = {
         StackName,
         ChangeSetName,
-        Capabilities: [
-            Capability.CAPABILITY_IAM,
-            Capability.CAPABILITY_NAMED_IAM
-        ],
+        Capabilities,
         ChangeSetType,
         TemplateURL,
         Parameters,
-        Description: Description.trim().length ? Description : StackName,
+        Description: Description.trim().length > 0 ? Description : StackName,
         Tags
     };
 
-    if (expand) base.Capabilities!.push(Capability.CAPABILITY_AUTO_EXPAND);
     if (driftAware && ChangeSetType === 'UPDATE') base.DeploymentMode = DeploymentMode.REVERT_DRIFT;
     if (roleArn) base.RoleARN = roleArn;
 

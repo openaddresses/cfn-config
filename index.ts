@@ -30,14 +30,12 @@ export default class CFNConfig {
     actions: Actions;
     commands: Commands;
     lookup: Lookup;
-    prompt: Prompt;
+    prompt: typeof Prompt;
     template: TemplateReader;
     client: CFNConfigClient;
 
     constructor(client: CFNConfigClient, options: CommandOptions = {}) {
         this.client = client;
-
-        if (!options) options = {};
 
         this.actions = new Actions(this.client);
         this.commands = new Commands(this.client, options);

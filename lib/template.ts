@@ -50,14 +50,55 @@ export class Template {
     parameters: Map<string, string>
     constructor(body: CloudFormationTemplate = {}) {
         if (!body.Description) body.Description = '';
-        if (!body.Parameters) body.Parameters = {};
-        if (!body.Resources) body.Resources = {};
+        body.Parameters ??= {};
+        body.Resources ??= {};
         if (!body.Outputs) body.Resources = {};
 
         this.body = body;
 
         this.parameters = new Map();
     }
+}
+
+function message(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+}
+
+function isTemplate(body: unknown): body is CloudFormationTemplate {
+    return typeof body === 'object' && body !== null;
+}
+
+function isBuilder(body: unknown): body is (options?: unknown) => unknown {
+    return typeof body === 'function';
+}
+
+function isModule(imported: unknown): imported is { default: unknown } {
+    return typeof imported === 'object' && imported !== null && 'default' in imported;
+}
+
+function isStream(body: unknown): body is { transformToString: () => Promise<string> } {
+    return typeof body === 'object' && body !== null && 'transformToString' in body && typeof body.transformToString === 'function';
+}
+
+async function text(body: unknown): Promise<string> {
+    if (typeof body === 'string') return body;
+    if (body instanceof Uint8Array) return Buffer.from(body).toString();
+    if (isStream(body)) return body.transformToString();
+    return '';
+}
+
+function parse(templatePath: URL, body: string): CloudFormationTemplate {
+    let parsed: unknown;
+
+    try {
+        parsed = JSON.parse(body);
+    } catch (err) {
+        throw new InvalidTemplateError(`Failed to parse ${templatePath}: ${message(err)}`, { cause: err });
+    }
+
+    if (!isTemplate(parsed)) throw new InvalidTemplateError(`Failed to parse ${templatePath}: not an object`);
+
+    return parsed;
 }
 
 class NotFoundError extends Error {}
@@ -82,7 +123,7 @@ export default class TemplateReader {
      * @param [options] - an object to pass as the first argument to async templates
      */
     async read(templatePath: URL, options?: unknown): Promise<Template> {
-        if (!(templatePath instanceof URL)) throw new Error('templatePath must be of type URL');
+        if (!(templatePath instanceof URL)) throw new TypeError('templatePath must be of type URL');
 
         const params = s3urls.fromUrl(String(templatePath));
 
@@ -90,63 +131,49 @@ export default class TemplateReader {
             try {
                 await fs.stat(templatePath);
             } catch (err) {
-                throw new TemplateReader.NotFoundError(`${templatePath} does not exist: ${err.message}`);
+                throw new TemplateReader.NotFoundError(`${templatePath} does not exist: ${message(err)}`, { cause: err });
             }
 
-            let templateBody;
-
-            if (!/\.js$/.test(String(templatePath))) {
-                templateBody = String(await fs.readFile(templatePath));
-
-                try {
-                    templateBody = JSON.parse(templateBody);
-                } catch (err) {
-                    throw new TemplateReader.InvalidTemplateError(`Failed to parse ${templatePath}: ${err.message}`);
-                }
-
-                return new Template(templateBody);
+            if (!String(templatePath).endsWith('.js')) {
+                return new Template(parse(templatePath, String(await fs.readFile(templatePath))));
             }
+
+            let templateBody: unknown;
 
             try {
-                templateBody = (await import(templatePath.pathname)).default;
+                const imported: unknown = await import(templatePath.pathname);
+                templateBody = isModule(imported) ? imported.default : undefined;
             } catch (err) {
-                throw new TemplateReader.InvalidTemplateError(`Failed to parse ${templatePath}: ${err.message}`);
+                throw new TemplateReader.InvalidTemplateError(`Failed to parse ${templatePath}: ${message(err)}`, { cause: err });
             }
 
-            if (typeof templateBody === 'function') {
-                return new Template(await templateBody(options));
-            } else {
-                return new Template(templateBody);
-            }
-        } else {
-            let s3 = new S3Client(this.client);
-
-            let data;
-            try {
-                data = await s3.send(new GetBucketLocationCommand({
-                    Bucket: params.Bucket
-                }));
-            } catch (err) {
-                throw new TemplateReader.NotFoundError(`${templatePath} could not be loaded - S3 responded with ${err.message}`);
+            if (isBuilder(templateBody)) {
+                templateBody = await templateBody(options);
             }
 
-            s3 = new S3Client(this.client);
-
-            try {
-                data = await s3.send(new GetObjectCommand(params));
-            } catch (err) {
-                throw new TemplateReader.NotFoundError(`${templatePath} could not be loaded - S3 responded with ${err.message}`);
-            }
-
-            let templateBody;
-            try {
-                templateBody = JSON.parse(data.Body!.toString());
-            } catch (err) {
-                throw new TemplateReader.InvalidTemplateError(`Failed to parse ${templatePath}: ${err.message}`);
-            }
-
-            return new Template(templateBody);
+            return new Template(isTemplate(templateBody) ? templateBody : undefined);
         }
+
+        let s3 = new S3Client(this.client);
+
+        try {
+            await s3.send(new GetBucketLocationCommand({
+                Bucket: params.Bucket
+            }));
+        } catch (err) {
+            throw new TemplateReader.NotFoundError(`${templatePath} could not be loaded - S3 responded with ${message(err)}`, { cause: err });
+        }
+
+        s3 = new S3Client(this.client);
+
+        let data;
+        try {
+            data = await s3.send(new GetObjectCommand(params));
+        } catch (err) {
+            throw new TemplateReader.NotFoundError(`${templatePath} could not be loaded - S3 responded with ${message(err)}`, { cause: err });
+        }
+
+        return new Template(parse(templatePath, await text(data.Body)));
     }
 
     /**
@@ -155,8 +182,7 @@ export default class TemplateReader {
      * @param {object} templateBody - a parsed CloudFormation template
      */
     questions(template: Template, defaults: Map<string, string> = new Map()): TemplateQuestion[] {
-        return Object.keys(template.body.Parameters || {}).map((name: string) => {
-            const parameter = (template.body.Parameters || {})[name];
+        return Object.entries(template.body.Parameters ?? {}).map(([name, parameter]) => {
 
             const question: TemplateQuestion = {
                 name,
@@ -172,7 +198,7 @@ export default class TemplateReader {
                     if ('MaxValue' in parameter) valid = valid && Number(input) <= Number(parameter.MaxValue);
                     if (parameter.AllowedPattern) valid = valid && (new RegExp(parameter.AllowedPattern)).test(input);
                     if (parameter.Type === 'List<Number>') valid = valid && input.split(',').every((num) => {
-                        return !isNaN(parseFloat(num));
+                        return num.trim() !== '' && !Number.isNaN(Number(num));
                     });
 
                     return valid;
@@ -188,14 +214,13 @@ export default class TemplateReader {
                 return 'input';
             })();
 
-            if (defaults.has(name)) {
-                if (!question.choices || question.choices.indexOf(defaults.get(name)!) !== -1) {
-                    question.default = defaults.get(name);
-                }
+            const existing = defaults.get(name);
+
+            if (existing !== undefined && (!question.choices || question.choices.includes(existing))) {
+                question.default = existing;
             }
 
-            if (parameter.NoEcho && defaults.has(name)) {
-                const existing = defaults.get(name)!;
+            if (parameter.NoEcho && existing !== undefined) {
                 question.message = question.message.replace(/:$/, ' [****]:');
                 question.filter = (input: string) => input === '' ? existing : input;
             }

@@ -6,8 +6,12 @@ import {
     DescribeStacksCommand,
     DescribeStackEventsCommand
 } from '@aws-sdk/client-cloudformation';
-import Sinon from 'sinon';
+import * as Sinon from 'sinon';
 
+
+function asError(err: unknown): Error {
+    return err instanceof Error ? err : new Error(String(err));
+}
 
 test('emits an error for a non-existent stack', async () => {
     Sinon.stub(CloudFormationClient.prototype, 'send').callsFake(() => {
@@ -25,13 +29,13 @@ test('emits an error for a non-existent stack', async () => {
             .on('data', () => {
                 reject(new Error('Unexpected data event'));
             })
-            .on('error', (err) => {
+            .on('error', (err: Error) => {
                 try {
                     assert.ok(err.message.includes('No Stack Found'));
                     Sinon.restore();
                     resolve();
                 } catch (assertionError) {
-                    reject(assertionError);
+                    reject(asError(assertionError));
                 }
             });
     });
@@ -99,29 +103,29 @@ test('streams events until stack is complete', { timeout: 120000 }, async () => 
         }
 
         it++;
-        return Promise.resolve({ StackEvents: JSON.parse(JSON.stringify(StackEvents)).reverse() });
+        return Promise.resolve({ StackEvents: structuredClone(StackEvents).toReversed() });
     });
 
     const stackName = 'cfn-stack-event-stream-test-create';
 
     await new Promise<void>((resolve, reject) => {
         Stream(stackName)
-            .on('data', (e) => {
+            .on('data', (e: { ResourceStatus: string, ResourceType: string }) => {
                 try {
                     assert.equal(events[0], e.ResourceStatus + ' ' + e.ResourceType, e.ResourceStatus + ' ' + e.ResourceType);
                     events.shift();
                 } catch (assertionError) {
-                    reject(assertionError);
+                    reject(asError(assertionError));
                 }
             })
             .on('error', reject)
             .on('end', () => {
                 try {
-                    if (events.length) assert.fail('Events still remain');
+                    if (events.length > 0) assert.fail('Events still remain');
                     Sinon.restore();
                     resolve();
                 } catch (assertionError) {
-                    reject(assertionError);
+                    reject(asError(assertionError));
                 }
             });
     });

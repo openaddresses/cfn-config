@@ -12,6 +12,7 @@ import {
 import { Readable } from 'stream';
 import S3 from '@aws-sdk/client-s3';
 import { Template } from './template.js';
+import type { CloudFormationTemplate } from './template.js';
 import type { CFNConfigClient } from '../index.js';
 import path from 'path';
 import s3urls from '@openaddresses/s3urls';
@@ -23,7 +24,6 @@ class BucketNotFoundError extends Error {}
 class ConfigurationNotFoundError extends Error {}
 class InvalidConfigurationError extends Error {}
 
-// TODO Finish the rest of the props
 export interface InfoOutput {
     StackId?: string;
     StackName: string;
@@ -88,34 +88,35 @@ export default class Lookup {
         try {
             data = await cfn.send(new DescribeStacksCommand({ StackName }));
         } catch (err) {
-            if (err.code === 'ValidationError' && /Stack with id/.test(err.message)) {
+            if (errorCode(err) === 'ValidationError' && errorMessage(err).includes('Stack with id')) {
                 throw new Lookup.StackNotFoundError(`Stack ${StackName} not found in ${this.client.region}`);
             } else {
-                throw new Lookup.CloudFormationError(err.message);
+                throw new Lookup.CloudFormationError(errorMessage(err));
             }
         }
 
-        if (!data.Stacks?.length) throw new Lookup.StackNotFoundError(`Stack ${StackName} not found in ${this.client.region}`);
+        const stack = data.Stacks?.[0];
+        if (stack === undefined) throw new Lookup.StackNotFoundError(`Stack ${StackName} not found in ${this.client.region}`);
 
         const stackInfo: InfoOutput = {
-            ...data.Stacks[0],
-            StackName: data.Stacks[0].StackName ?? '',
-            StackStatus: data.Stacks[0].StackStatus ?? '',
-            CreationTime: data.Stacks[0].CreationTime ?? new Date(),
+            ...stack,
+            StackName: stack.StackName ?? '',
+            StackStatus: stack.StackStatus ?? '',
+            CreationTime: stack.CreationTime ?? new Date(),
             Region: this.client.region,
-            Capabilities: data.Stacks[0].Capabilities || [],
-            Parameters: (data.Stacks[0].Parameters || []).reduce((memo, param) => {
-                if (param.ParameterKey !== undefined) memo.set(param.ParameterKey, param.ParameterValue);
+            Capabilities: stack.Capabilities ?? [],
+            Parameters: (stack.Parameters ?? []).reduce((memo, param) => {
+                if (param.ParameterKey !== undefined) memo.set(param.ParameterKey, param.ParameterValue ?? '');
                 return memo;
-            }, new Map()),
-            Outputs: (data.Stacks[0].Outputs || []).reduce((memo, output) => {
-                if (output.OutputKey !== undefined) memo.set(output.OutputKey, output.OutputValue);
+            }, new Map<string, string>()),
+            Outputs: (stack.Outputs ?? []).reduce((memo, output) => {
+                if (output.OutputKey !== undefined) memo.set(output.OutputKey, output.OutputValue ?? '');
                 return memo;
-            }, new Map()),
-            Tags: (data.Stacks[0].Tags || []).reduce((memo, output) => {
-                if (output.Key !== undefined) memo.set(output.Key, output.Value);
+            }, new Map<string, string>()),
+            Tags: (stack.Tags ?? []).reduce((memo, output) => {
+                if (output.Key !== undefined) memo.set(output.Key, output.Value ?? '');
                 return memo;
-            }, new Map())
+            }, new Map<string, string>())
         };
 
 
@@ -126,18 +127,18 @@ export default class Lookup {
         try {
             let page = await cfn.send(new ListStackResourcesCommand({ StackName }));
 
-            StackResourceSummaries = StackResourceSummaries.concat(page.StackResourceSummaries || []);
+            StackResourceSummaries = StackResourceSummaries.concat(page.StackResourceSummaries ?? []);
 
             while (page.NextToken) {
                 page = await cfn.send(new ListStackResourcesCommand({ StackName, NextToken: page.NextToken }));
-                StackResourceSummaries = StackResourceSummaries.concat(page.StackResourceSummaries || []);
+                StackResourceSummaries = StackResourceSummaries.concat(page.StackResourceSummaries ?? []);
             }
 
             stackInfo.StackResources = StackResourceSummaries;
 
             return stackInfo;
         } catch (err) {
-            throw new Lookup.CloudFormationError(err.message);
+            throw new Lookup.CloudFormationError(errorMessage(err));
         }
     }
 
@@ -157,16 +158,16 @@ export default class Lookup {
                 TemplateStage: 'Original'
             }));
         } catch (err) {
-            if (err.code === 'ValidationError' && /Stack with id/.test(err.message)) {
+            if (errorCode(err) === 'ValidationError' && errorMessage(err).includes('Stack with id')) {
                 throw new Lookup.StackNotFoundError(`Stack ${StackName} not found in ${this.client.region}`);
             } else {
-                throw new Lookup.CloudFormationError(err.message);
+                throw new Lookup.CloudFormationError(errorMessage(err));
             }
         }
 
         try {
             // If this fails the above API probably returned YAML, ask for the processed result
-            return new Template(JSON.parse(data.TemplateBody ?? ''));
+            return new Template(parseTemplateBody(data.TemplateBody));
         } catch {
             try {
                 data = await cfn.send(new GetTemplateCommand({
@@ -174,12 +175,12 @@ export default class Lookup {
                     TemplateStage: 'Processed'
                 }));
 
-                return new Template(JSON.parse(data.TemplateBody ?? ''));
+                return new Template(parseTemplateBody(data.TemplateBody));
             } catch (err) {
-                if (err.code === 'ValidationError' && /Stack with id/.test(err.message)) {
+                if (errorCode(err) === 'ValidationError' && errorMessage(err).includes('Stack with id')) {
                     throw new Lookup.StackNotFoundError(`Stack ${StackName} not found in ${this.client.region}`);
                 } else {
-                    throw new Lookup.CloudFormationError(err.message);
+                    throw new Lookup.CloudFormationError(errorMessage(err));
                 }
             }
         }
@@ -210,10 +211,10 @@ export default class Lookup {
                 return path.basename(obj.Key ?? '', '.cfn.json');
             });
         } catch (err) {
-            if (err.code === 'NoSuchBucket') {
+            if (errorCode(err) === 'NoSuchBucket') {
                 throw new Lookup.BucketNotFoundError(`S3 bucket ${Bucket} not found in ${region}`);
             } else {
-                throw new Lookup.S3Error(err.message);
+                throw new Lookup.S3Error(errorMessage(err));
             }
         }
     }
@@ -240,25 +241,27 @@ export default class Lookup {
                 Key: this.configKey(name, config)
             }));
         } catch (err) {
-            if (err.code === 'NoSuchBucket') {
+            if (errorCode(err) === 'NoSuchBucket') {
                 throw new Lookup.BucketNotFoundError(`S3 bucket ${Bucket} not found in ${region}`);
-            } else if (err.code === 'NoSuchKey') {
+            } else if (errorCode(err) === 'NoSuchKey') {
                 throw new Lookup.ConfigurationNotFoundError(`Configuration ${config} not found in ${Bucket} in ${region}`);
             } else {
-                throw new Lookup.S3Error(err.message);
+                throw new Lookup.S3Error(errorMessage(err));
             }
         }
 
         try {
-            const params = JSON.parse(await streamToString(data.Body as Readable));
-            const config: Map<string, string> = new Map();
-            for (const key of Object.keys(params)) {
-                config.set(key, params[key]);
+            const params: unknown = JSON.parse(await streamToString(data.Body));
+            if (!isStringRecord(params)) throw new Error('Configuration is not an object');
+
+            const parsed = new Map<string, string>();
+            for (const [key, value] of Object.entries(params)) {
+                parsed.set(key, value);
             }
 
-            return config;
+            return parsed;
         } catch (err) {
-            throw new Lookup.InvalidConfigurationError(`Invalid configuration: ${err.message}`);
+            throw new Lookup.InvalidConfigurationError(`Invalid configuration: ${errorMessage(err)}`);
         }
     }
 
@@ -271,9 +274,11 @@ export default class Lookup {
     async defaultConfiguration(s3url: string): Promise<object> {
         const params = s3urls.fromUrl(s3url);
 
+        if (params.Bucket === undefined) return {};
+
         let region;
         try {
-            region = await this.bucketRegion(params.Bucket!);
+            region = await this.bucketRegion(params.Bucket);
         } catch {
             return {};
         }
@@ -291,7 +296,8 @@ export default class Lookup {
         }
 
         try {
-            return JSON.parse(await streamToString(data.Body as Readable));
+            const parsed: unknown = JSON.parse(await streamToString(data.Body));
+            return typeof parsed === 'object' && parsed !== null ? parsed : {};
         } catch {
             return {};
         }
@@ -321,20 +327,49 @@ export default class Lookup {
             const data = await s3.send(new S3.GetBucketLocationCommand({ Bucket }));
             return data.LocationConstraint || 'us-east-1';
         } catch (err) {
-            if (err.code === 'NoSuchBucket') {
+            if (errorCode(err) === 'NoSuchBucket') {
                 throw new Lookup.BucketNotFoundError(`S3 bucket ${Bucket} not found`);
             } else {
-                throw new Lookup.S3Error(err.message);
+                throw new Lookup.S3Error(errorMessage(err));
             }
         }
     }
 }
 
-async function streamToString (stream: Readable): Promise<string> {
-    return await new Promise((resolve, reject) => {
+function errorCode(err: unknown): string | undefined {
+    if (typeof err !== 'object' || err === null || !('code' in err)) return undefined;
+    return typeof err.code === 'string' ? err.code : undefined;
+}
+
+function errorMessage(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+    return typeof value === 'object' && value !== null;
+}
+
+function isTemplateBody(value: unknown): value is CloudFormationTemplate {
+    return typeof value === 'object' && value !== null;
+}
+
+function parseTemplateBody(body: string | undefined): CloudFormationTemplate {
+    const parsed: unknown = JSON.parse(body ?? '');
+    if (!isTemplateBody(parsed)) throw new Error('Template body is not an object');
+    return parsed;
+}
+
+function streamToString(stream: unknown): Promise<string> {
+    if (!(stream instanceof Readable)) return Promise.reject(new Error('Body is not a readable stream'));
+
+    return new Promise((resolve, reject) => {
         const chunks: Uint8Array[] = [];
-        stream.on('data', (chunk: Uint8Array) => chunks.push(chunk));
+        stream.on('data', (chunk: Uint8Array) => {
+            chunks.push(chunk);
+        });
         stream.on('error', reject);
-        stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+        stream.on('end', () => {
+            resolve(Buffer.concat(chunks).toString('utf-8'));
+        });
     });
 }

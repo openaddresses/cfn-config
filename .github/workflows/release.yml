@@ -1,28 +1,40 @@
 name: NPM Release
 
 on:
-    push:
-        tags:
-        - '*'
+  push:
+    tags:
+      - '*'
+
+permissions:
+  id-token: write  # Required for OIDC
+  contents: write
 
 jobs:
-    build:
-        runs-on: ubuntu-latest
-        steps:
-            - uses: actions/checkout@v6
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
 
-            - uses: actions/setup-node@v6
-              with:
-                  node-version: 24
-                  registry-url: https://registry.npmjs.org/
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
 
-            - name: npm install
-              run: npm install
+      - name: Update npm
+        run: npm install -g npm@latest
 
-            - name: npm build
-              run: npm run build
+      - name: npm install
+        run: npm install
 
-            - name: npm publish
-              run: npm publish
-              env:
-                  NPM_TOKEN: ${{ secrets.NPM_SECRET }}
+      - name: npm run build
+        run: npm run build
+
+      - name: npm publish
+        run: npm publish --provenance --access public
+
+      - name: Generate CHANGELOG
+        run: grep -Pzo "## ${GITHUB_REF_NAME#v} - (?s).*?(?=\n## )" CHANGELOG.md | tr -d '\0' > RELEASE
+
+      - name: Github Release
+        uses: softprops/action-gh-release@v3
+        with:
+          body_path: RELEASE

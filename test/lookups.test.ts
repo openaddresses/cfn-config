@@ -5,12 +5,12 @@ import test from 'node:test';
 import Lookup from '../lib/lookup.js';
 import CloudFormation from '@aws-sdk/client-cloudformation';
 import S3 from '@aws-sdk/client-s3';
-import Sinon from 'sinon';
+import * as Sinon from 'sinon';
 
 type CodedError = Error & { code?: string };
 type ParameterValue = string | number;
 
-const template = JSON.parse(String(fs.readFileSync(new URL('./fixtures/template.json', import.meta.url))));
+const template = JSON.parse(String(fs.readFileSync(new URL('./fixtures/template.json', import.meta.url)))) as Record<string, unknown>;
 
 test('[lookup.info] describeStacks error', async () => {
     Sinon.stub(CloudFormation.CloudFormationClient.prototype, 'send').callsFake((command) => {
@@ -166,7 +166,7 @@ test('[lookup.info] with resources', async () => {
     const stack = [
         { StackResourceSummaries: [{ resource1: 'ohai' }], NextToken: '1' },
         { StackResourceSummaries: [{ resource2: 'ohai' }], NextToken: null }
-    ].reverse();
+    ].toReversed();
 
     Sinon.stub(CloudFormation.CloudFormationClient.prototype, 'send').callsFake((command) => {
         if (command instanceof CloudFormation.DescribeStacksCommand) {
@@ -536,7 +536,7 @@ test('[lookup.configurations] region specified', async () => {
 test('[lookup.configuration] bucket location error', async () => {
     Sinon.stub(S3.S3Client.prototype, 'send').callsFake((command) => {
         if (command instanceof S3.GetBucketLocationCommand) {
-            return Promise.reject('failure');
+            return Promise.reject(new Error('failure'));
         }
     });
 

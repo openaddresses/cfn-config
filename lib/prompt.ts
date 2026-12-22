@@ -4,29 +4,28 @@ type InquirerQuestions = Parameters<typeof inquirer.prompt>[0];
 
 export default class Prompt {
     /**
-     * Confirm an action with a yes/no prompt
+     * Confirm an action, requiring an explicit y or n
      *
      * @param message - a question for the user to answer yes or no
-     * @param [defaultValue=true] - boolean to use as default
      */
-    static async confirm(message: string, defaultValue = true): Promise<boolean> {
+    static async confirm(message: string): Promise<boolean> {
         const lines = message.split('\n');
 
         if (lines.length > 1) {
-            message = lines.pop()!;
+            message = lines.pop() ?? '';
             lines.unshift('');
             lines.push('');
             process.stdout.write(lines.join('\n'));
         }
 
-        const answers = await inquirer.prompt({
-            type: 'confirm',
+        const answers = await inquirer.prompt<{ confirmation: string }>({
+            type: 'input',
             name: 'confirmation',
-            message: message,
-            default: defaultValue
+            message: `${message} (y/n)`,
+            validate: (value: string) => /^(y|yes|n|no)$/i.test(value.trim()) || 'Please answer y or n'
         });
 
-        return answers.confirmation;
+        return /^y/i.test(answers.confirmation.trim());
     }
 
     /**
@@ -36,7 +35,7 @@ export default class Prompt {
      * @param [def] - a default value
      */
     static async input(message: string, def?: string): Promise<string> {
-        const answers = await inquirer.prompt({
+        const answers = await inquirer.prompt<{ data: string }>({
             type: 'input',
             name: 'data',
             message: message,
@@ -52,7 +51,7 @@ export default class Prompt {
      * @param configs - names of available saved configurations
      */
     static async configuration(configs: string[]): Promise<string> {
-        const answers = await inquirer.prompt({
+        const answers = await inquirer.prompt<{ config: string }>({
             type: 'select',
             name: 'config',
             message: 'Saved configurations',
@@ -68,12 +67,12 @@ export default class Prompt {
      * @param questions - inquirer questions for a CloudFormation stack's parameters
      */
     static async parameters(questions: InquirerQuestions): Promise<Map<string, string>> {
-        const answers = await inquirer.prompt(questions);
+        const answers = await inquirer.prompt<Record<string, unknown>>(questions);
 
-        const result = new Map();
+        const result = new Map<string, string>();
 
-        for (const key in answers) {
-            result.set(key, answers[key].toString());
+        for (const [key, value] of Object.entries(answers)) {
+            result.set(key, String(value));
         }
 
         return result;

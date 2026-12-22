@@ -20,7 +20,7 @@ import type {
     Parameter
 } from '@aws-sdk/client-cloudformation';
 
-import 'colors';
+import colors from 'colors';
 
 export interface CommandOptions {
     base?: string;
@@ -95,6 +95,7 @@ class Commands {
 
         if (this.dryrun) return context;
         await context.run();
+        return undefined;
     }
 
     /**
@@ -134,6 +135,7 @@ class Commands {
 
         if (this.dryrun) return context;
         await context.run();
+        return undefined;
     }
 
     /**
@@ -158,6 +160,7 @@ class Commands {
 
         if (this.dryrun) return context;
         await context.run();
+        return undefined;
     }
 
     /**
@@ -179,6 +182,7 @@ class Commands {
 
         if (this.dryrun) return context;
         await context.run();
+        return undefined;
     }
 
     /**
@@ -191,7 +195,7 @@ class Commands {
     async info(suffix: string, resources = false) {
         if (this.dryrun) return true;
         const lookup = new Lookup(this.client);
-        return await lookup.info(stackName(this.config.name!, suffix), resources);
+        return lookup.info(stackName(requireName(this.config), suffix), resources);
     }
 
     /**
@@ -201,7 +205,7 @@ class Commands {
      *
      * @param {string} suffix - the trailing part of the new stack's name
      */
-    async save(suffix: string, overrides: CommandOverrides) {
+    async save(suffix: string, overrides: CommandOverrides = {}) {
         const context = new CommandContext(
             this.client,
             this.config,
@@ -217,6 +221,7 @@ class Commands {
 
         if (this.dryrun) return context;
         await context.run();
+        return undefined;
     }
 }
 
@@ -267,19 +272,19 @@ class CommandContext {
     constructor(
         client: CFNConfigClient,
         config: CommandOptions,
-        overrides: CommandOverrides,
+        overrides: CommandOverrides | undefined,
         suffix: string,
         operations: ((context: CommandContext) => Promise<void>)[]
     ) {
         this.client = client;
         this.config = config;
-        this.baseName = config.name!;
+        this.baseName = requireName(config);
         this.suffix = suffix;
-        this.stackName = stackName(config.name!, suffix);
-        this.configBucket = config.configBucket!;
-        this.templateBucket = config.templateBucket!;
+        this.stackName = stackName(this.baseName, suffix);
+        this.configBucket = config.configBucket ?? '';
+        this.templateBucket = config.templateBucket ?? '';
         this.diffs = {};
-        this.tags = config.tags || [];
+        this.tags = config.tags ?? [];
         this.roleArn = config.roleArn;
 
         this.oldTemplate = new Template();
@@ -287,13 +292,12 @@ class CommandContext {
 
         this.description = '';
 
-        if (!overrides) overrides = {};
         this.overrides = {
-            parameters: overrides.parameters || new Map()
+            parameters: overrides?.parameters ?? new Map<string, string>()
         }
 
-        this.driftAware = overrides.driftAware || false;
-        this.reuseParameters = overrides.reuseParameters || false;
+        this.driftAware = overrides?.driftAware ?? false;
+        this.reuseParameters = overrides?.reuseParameters ?? false;
 
         this.operations = operations;
     }
@@ -304,7 +308,7 @@ class CommandContext {
                 await op(this);
             }
         } catch (err) {
-            if (err.message === 'aborted') return false;
+            if (err instanceof Error && err.message === 'aborted') return false;
             throw err;
         }
 
@@ -321,22 +325,22 @@ class CommandContext {
  * @class
  */
 class Operations {
-    static async updatePreamble(context: CommandContext) {
+    static async updatePreamble(this: void, context: CommandContext) {
         const template = new TemplateReader(context.client);
 
         try {
-            if (!context.template) {
-                throw new TemplateReader.NotFoundError('No template passed');
-            } else if (typeof context.template === 'string') {
+            if (typeof context.template === 'string' && context.template !== '') {
                 context.newTemplate = await template.read(
                     new URL(path.resolve(context.template), 'file://')
                 );
-            } else {
+            } else if (isTemplateBody(context.template)) {
                 // we assume if template is not string, it's a pre-loaded template body object
-                context.newTemplate = new Template(context.template as CloudFormationTemplate);
+                context.newTemplate = new Template(context.template);
+            } else {
+                throw new TemplateReader.NotFoundError('No template passed');
             }
 
-            if (context.newTemplate.body && context.newTemplate.body.Description) {
+            if (context.newTemplate.body.Description) {
                 context.description = context.newTemplate.body.Description;
             }
 
@@ -344,6 +348,7 @@ class Operations {
             context.oldTemplate = await lookup.template(context.stackName);
             context.oldTemplate.parameters = await lookup.parameters(context.stackName);
         } catch (err) {
+            if (!(err instanceof Error)) throw err;
             let msg = '';
             if (err instanceof TemplateReader.NotFoundError) msg += 'Could not load template: ';
             if (err instanceof TemplateReader.InvalidTemplateError) msg += 'Could not parse template: ';
@@ -355,7 +360,7 @@ class Operations {
         }
     }
 
-    static async promptParameters(context: CommandContext) {
+    static async promptParameters(this: void, context: CommandContext) {
         const template = new TemplateReader(context.client);
 
         const parameters = new Map([...context.oldTemplate.parameters, ...context.overrides.parameters]);
@@ -377,26 +382,25 @@ class Operations {
             });
         }
 
-        const answers = questions.length
+        const answers = questions.length > 0
             ? await Prompt.parameters(questions)
             : new Map<string, string>();
 
         context.newTemplate.parameters = new Map(
-            Object.keys(context.newTemplate.body.Parameters || {}).map((name) => [
-                name,
-                reused.has(name) ? reused.get(name)! : answers.get(name)!
-            ])
+            Object.keys(context.newTemplate.body.Parameters ?? {}).map((name) => {
+                const value = reused.get(name) ?? answers.get(name);
+                if (value === undefined) throw new Error(`No value provided for parameter ${name}`);
+                return [name, value];
+            })
         );
         context.changesetParameters = changesetParameters(
             context.oldTemplate.parameters,
             context.newTemplate.parameters,
             context.create ?? false
         );
-
-        return;
     }
 
-    static async confirmParameters(context: CommandContext) {
+    static async confirmParameters(this: void, context: CommandContext) {
         const diff = compareParameters(context.oldTemplate, context.newTemplate);
 
         if (!diff) return;
@@ -404,11 +408,9 @@ class Operations {
         const ready = await Prompt.confirm([diff, 'Accept parameter changes?'].join('\n'));
         if (!ready) throw new Error('aborted');
         context.diffs.parameters = diff;
-
-        return;
     }
 
-    static async confirmTemplate(context: CommandContext) {
+    static async confirmTemplate(this: void, context: CommandContext) {
         const diff = compareTemplate(context.oldTemplate, context.newTemplate);
 
         if (!diff) return;
@@ -416,19 +418,18 @@ class Operations {
         const ready = await Prompt.confirm([diff, 'Accept template changes?'].join('\n'));
         if (!ready) throw new Error('aborted');
         context.diffs.template = diff;
-
-        return;
     }
 
-    static async saveTemplate(context: CommandContext) {
+    static async saveTemplate(this: void, context: CommandContext) {
         const actions = new Actions(context.client);
         context.templateUrl = await actions.templateUrl(context.templateBucket, context.suffix);
 
         try {
             const templateBody = stableStringify(context.newTemplate.body, { space: 2 });
             if (templateBody === undefined) throw new Error('Failed to serialize template body');
-            await actions.saveTemplate(context.templateUrl!, templateBody);
+            await actions.saveTemplate(context.templateUrl, templateBody);
         } catch (err) {
+            if (!(err instanceof Error)) throw err;
             let msg = '';
             if (err instanceof Actions.BucketNotFoundError) msg += 'Could not find template bucket: ';
             if (err instanceof Actions.S3Error) msg += 'Failed to save template: ';
@@ -436,56 +437,48 @@ class Operations {
             err.message = msg;
             throw err;
         }
-
-        return;
     }
 
-    static async cancelStackDeploy(context: CommandContext) {
+    static async cancelStackDeploy(this: void, context: CommandContext) {
         const actions = new Actions(context.client);
+        await actions.cancel(context.stackName);
+    }
+
+    static async validateTemplate(this: void, context: CommandContext) {
+        const actions = new Actions(context.client);
+        if (context.templateUrl === undefined) throw new Error('Template URL has not been set');
+
         try {
-            await actions.cancel(context.stackName);
+            await actions.validate(context.templateUrl);
         } catch (err) {
-            let msg = '';
+            if (!(err instanceof Error)) throw err;
+            // err instanceof Actions.CloudFormationError
+            let msg = 'Invalid template: ';
             msg += err.message;
             err.message = msg;
             throw err;
         }
-
-        return;
     }
 
-    static async validateTemplate(context: CommandContext) {
-        const actions = new Actions(context.client);
-        try {
-            await actions.validate(context.templateUrl!);
-        } catch (err) {
-            let msg = 'Invalid template: '; // err instanceof Actions.CloudFormationError
-            msg += err.message;
-            err.message = msg;
-            throw err;
-        }
-
-        return;
-    }
-
-    static async getChangesetCreate(context: CommandContext) {
+    static async getChangesetCreate(this: void, context: CommandContext) {
         await Operations.getChangeset(context, ChangeSetType.CREATE);
     }
 
-    static async getChangesetUpdate(context: CommandContext) {
+    static async getChangesetUpdate(this: void, context: CommandContext) {
         await Operations.getChangeset(context, ChangeSetType.UPDATE);
     }
 
-    static async getChangeset(context: CommandContext, changeSetType: ChangeSetType) {
+    static async getChangeset(this: void, context: CommandContext, changeSetType: ChangeSetType) {
         const actions = new Actions(context.client);
+        if (context.templateUrl === undefined) throw new Error('Template URL has not been set');
 
         try {
             const details = await actions.diff(
                 context.stackName,
                 context.description,
                 changeSetType,
-                context.templateUrl!,
-                context.changesetParameters!,
+                context.templateUrl,
+                context.changesetParameters ?? [],
                 context.tags,
                 false,
                 context.driftAware,
@@ -498,28 +491,35 @@ class Operations {
 
             context.changeset = details;
         } catch (err) {
-            let msg = 'Failed to generate changeset: '; // err instanceof Actions.CloudFormationError
+            if (!(err instanceof Error)) throw err;
+            // err instanceof Actions.CloudFormationError
+            let msg = 'Failed to generate changeset: ';
             msg += err.message;
             err.message = msg;
             throw err;
         }
     }
 
-    static async confirmChangeset(context: CommandContext) {
+    static async confirmChangeset(this: void, context: CommandContext) {
+        if (context.changeset === undefined) throw new Error('Changeset has not been generated');
+
         const msg = [
-            formatDiff(context.changeset!),
+            formatDiff(context.changeset),
             'Accept changes and update the stack?'
         ].join('\n');
 
-        const ready = await Prompt.confirm(msg, false);
+        const ready = await Prompt.confirm(msg);
         if (!ready) throw new Error('aborted');
     }
 
-    static async executeChangeSet(context: CommandContext) {
+    static async executeChangeSet(this: void, context: CommandContext) {
         const actions = new Actions(context.client);
+        if (context.changeset === undefined) throw new Error('Changeset has not been generated');
+
         try {
-            await actions.executeChangeSet(context.stackName, context.changeset!.id);
+            await actions.executeChangeSet(context.stackName, context.changeset.id);
         } catch (err) {
+            if (!(err instanceof Error)) throw err;
             let msg = '';
             if (err instanceof Actions.CloudFormationError) msg += 'Failed to execute changeset: ';
             if (err instanceof Actions.ChangeSetNotExecutableError) msg += 'Status: ' + err.execution + ' | Reason: ' + err.reason + ' | ';
@@ -529,29 +529,30 @@ class Operations {
         }
     }
 
-    static async createPreamble(context: CommandContext) {
+    static async createPreamble(this: void, context: CommandContext) {
         const template = new TemplateReader(context.client);
         context.create = true;
 
         try {
-            if (!context.template) {
-                throw new TemplateReader.NotFoundError('No template passed');
-            } else if (typeof context.template === 'string') {
+            if (typeof context.template === 'string' && context.template !== '') {
                 context.newTemplate = await template.read(
                     new URL(path.resolve(context.template), 'file://')
                 );
-            } else {
+            } else if (isTemplateBody(context.template)) {
                 // we assume if template is not string, it's a pre-loaded template body object
-                context.newTemplate = new Template(context.template as CloudFormationTemplate);
+                context.newTemplate = new Template(context.template);
+            } else {
+                throw new TemplateReader.NotFoundError('No template passed');
             }
 
-            if (context.newTemplate.body && context.newTemplate.body.Description) {
+            if (context.newTemplate.body.Description) {
                 context.description = context.newTemplate.body.Description;
             }
 
             const lookup = new Lookup(context.client);
             context.configNames = await lookup.configurations(context.baseName, context.configBucket);
         } catch (err) {
+            if (!(err instanceof Error)) throw err;
             let msg = '';
             if (err instanceof TemplateReader.NotFoundError) msg += 'Could not load template: ';
             if (err instanceof TemplateReader.InvalidTemplateError) msg += 'Could not parse template: ';
@@ -563,16 +564,14 @@ class Operations {
         }
     }
 
-    static async selectConfig(context: CommandContext) {
-        const savedConfig = await Prompt.configuration(context.configNames || []);
+    static async selectConfig(this: void, context: CommandContext) {
+        const savedConfig = await Prompt.configuration(context.configNames ?? []);
         if (savedConfig === 'New configuration') return;
 
         context.configName = savedConfig;
-
-        return;
     }
 
-    static async loadConfig(context: CommandContext) {
+    static async loadConfig(this: void, context: CommandContext) {
         if (!context.configName) return;
 
         const lookup = new Lookup(context.client);
@@ -580,7 +579,8 @@ class Operations {
         try {
             const info = await lookup.configuration(context.baseName, context.configBucket, context.configName);
             context.oldTemplate.parameters = info;
-        } catch (err){
+        } catch (err) {
+            if (!(err instanceof Error)) throw err;
             let msg = '';
             if (err instanceof Lookup.BucketNotFoundError) msg += 'Could not find config bucket: ';
             if (err instanceof Lookup.ConfigurationNotFoundError) msg += 'Could not find saved configuration: ';
@@ -592,23 +592,25 @@ class Operations {
         }
     }
 
-    static async confirmCreate() {
+    static async confirmCreate(this: void) {
         const ready = await Prompt.confirm('Ready to create the stack?');
         if (!ready) throw new Error('aborted');
     }
 
-    static async confirmDelete(context: CommandContext) {
+    static async confirmDelete(this: void, context: CommandContext) {
         const msg = 'Are you sure you want to delete ' + context.stackName + ' in region ' + context.client.region + '?';
-        const ready = await Prompt.confirm(msg, false);
+        const ready = await Prompt.confirm(msg);
         if (!ready) throw new Error('aborted');
     }
 
-    static async deleteStack(context: CommandContext) {
+    static async deleteStack(this: void, context: CommandContext) {
         const actions = new Actions(context.client);
         try {
             await actions.delete(context.stackName, context.roleArn);
         } catch (err) {
-            let msg = 'Failed to delete stack: '; // err instanceof Actions.CloudFormationError
+            if (!(err instanceof Error)) throw err;
+            // err instanceof Actions.CloudFormationError
+            let msg = 'Failed to delete stack: ';
             msg += err.message;
             err.message = msg;
 
@@ -616,23 +618,25 @@ class Operations {
         }
     }
 
-    static async monitorStack(context: CommandContext) {
+    static async monitorStack(this: void, context: CommandContext) {
         const actions = new Actions(context.client);
         try {
             await actions.monitor(context.stackName);
         } catch (err) {
-            err.failure = err.message;
+            if (!(err instanceof Error)) throw err;
+            Object.assign(err, { failure: err.message });
             err.message = `Monitoring your deploy failed, but the deploy in region ${context.client.region} will continue. Check on your stack's status in the CloudFormation console.`;
             throw err;
         }
     }
 
-    static async getOldParameters(context: CommandContext) {
+    static async getOldParameters(this: void, context: CommandContext) {
         const lookup = new Lookup(context.client);
         try {
             const info = await lookup.parameters(context.stackName);
             context.oldTemplate.parameters = info;
         } catch (err) {
+            if (!(err instanceof Error)) throw err;
             let msg = '';
             if (err instanceof Lookup.StackNotFoundError) msg += 'Missing stack: ';
             if (err instanceof Lookup.CloudFormationError) msg += 'Failed to find existing stack: ';
@@ -642,18 +646,18 @@ class Operations {
         }
     }
 
-    static async promptSaveConfig(context: CommandContext) {
+    static async promptSaveConfig(this: void, context: CommandContext) {
         const name = await Prompt.input('Name for saved configuration:', context.suffix);
         context.saveName = name;
     }
 
-    static async confirmSaveConfig(context: CommandContext) {
+    static async confirmSaveConfig(this: void, context: CommandContext) {
         process.stdout.write(stableStringify(context.oldTemplate.parameters, { space: 2 }) + '\n\n');
         const ready = await Prompt.confirm('Ready to save this configuration as "' + context.saveName + '"?');
         if (!ready) throw new Error('aborted');
     }
 
-    static async saveConfig(context: CommandContext) {
+    static async saveConfig(this: void, context: CommandContext) {
         const actions = new Actions(context.client);
 
         try {
@@ -664,6 +668,7 @@ class Operations {
                 context.newTemplate.parameters
             );
         } catch (err) {
+            if (!(err instanceof Error)) throw err;
             let msg = '';
             if (err instanceof Actions.BucketNotFoundError) msg += 'Could not find template bucket: ';
             if (err instanceof Actions.S3Error) msg += 'Failed to save template: ';
@@ -674,28 +679,28 @@ class Operations {
     }
 }
 
-function compareParameters(existing: Template, desired: Template) {
-    existing = JSON.parse(JSON.stringify(Object.fromEntries(existing.parameters)));
-    desired = JSON.parse(JSON.stringify(Object.fromEntries(desired.parameters)));
+function compareParameters(existing: Template, desired: Template): string | undefined {
+    const existingParameters: unknown = JSON.parse(JSON.stringify(Object.fromEntries(existing.parameters)));
+    const desiredParameters: unknown = JSON.parse(JSON.stringify(Object.fromEntries(desired.parameters)));
     try {
-        assert.deepEqual(existing, desired);
-        return;
+        assert.deepEqual(existingParameters, desiredParameters);
+        return undefined;
     } catch (err) {
         if (err instanceof AssertionError) {
-            return jsonDiff.diffString(existing, desired);
-        } else {
-            throw err;
+            return jsonDiff.diffString(existingParameters, desiredParameters);
         }
+
+        throw err;
     }
 }
 
-function compareTemplate(existing: Template, desired: Template) {
+function compareTemplate(existing: Template, desired: Template): string | undefined {
     const existingstr = stableStringify(existing.body, { space: 2 }) ?? '';
     const desiredstr = stableStringify(desired.body, { space: 2 }) ?? '';
 
     try {
         assert.equal(existingstr, desiredstr);
-        return;
+        return undefined;
     } catch (err) {
         if (!(err instanceof AssertionError)) throw err;
 
@@ -714,19 +719,19 @@ function compareTemplate(existing: Template, desired: Template) {
                 if (lines.length > 10) {
                     const first = lines.slice(0, 3).map((line: string) => ` ${line}`);
                     const last = lines.slice(-3).map((line: string) => ` ${line}`);
-                    if (i !== 0) diffText += `${first.join('\n')}\n`.grey;
-                    if (i !== 0 && i !== strDiff.length - 1) diffText += delimiter.grey;
-                    if (i !== strDiff.length - 1) diffText += `${last.join('\n')}\n`.grey;
+                    if (i !== 0) diffText += colors.grey(`${first.join('\n')}\n`);
+                    if (i !== 0 && i !== strDiff.length - 1) diffText += colors.grey(delimiter);
+                    if (i !== strDiff.length - 1) diffText += colors.grey(`${last.join('\n')}\n`);
                     return;
                 }
             }
 
             const toPrint = part.value
                 .split('\n')
-                .map((line) => `${!line.length ? '' : part.added ? '+' : part.removed ? '-' : ' '}${line}`)
-                .join('\n')[color];
+                .map((line) => `${line.length === 0 ? '' : part.added ? '+' : part.removed ? '-' : ' '}${line}`)
+                .join('\n');
 
-            diffText += toPrint;
+            diffText += colors[color](toPrint);
         });
 
         return diffText;
@@ -736,11 +741,11 @@ function compareTemplate(existing: Template, desired: Template) {
 function formatFailures(details: ChangeSetDetail): string {
     const lines = [details.reason ?? 'Changeset status FAILED'];
 
-    if (details.failures && details.failures.length) {
+    if (details.failures && details.failures.length > 0) {
         const t = new Table();
 
         details.failures.forEach((failure: ChangeSetFailure) => {
-            t.cell('Check', failure.check.red);
+            t.cell('Check', colors.red(failure.check));
             t.cell('Name', failure.name);
             t.cell('Type', failure.type);
             t.cell('Path', failure.path ?? '');
@@ -754,27 +759,36 @@ function formatFailures(details: ChangeSetDetail): string {
     return lines.join('\n');
 }
 
+function colorize(msg: string): string {
+    if (msg === 'Modify') return colors.yellow(msg);
+    if (msg === 'Add') return colors.green(msg);
+    if (msg === 'Remove') return colors.red(msg);
+    if (msg === 'true') return colors.red(msg);
+    if (msg === 'false') return colors.green(msg);
+    return msg;
+}
+
 function formatDiff(details: ChangeSetDetail): string {
     const t = new Table();
 
-    function colors(msg: string) {
-        if (msg === 'Modify') return msg.yellow;
-        if (msg === 'Add') return msg.green;
-        if (msg === 'Remove') return msg.red;
-        if (msg === 'true') return msg.red;
-        if (msg === 'false') return msg.green;
-        return msg;
-    }
-
     details.changes.forEach((change: ChangeSetDetailChange) => {
-        t.cell('Action', colors(change.action));
-        t.cell('Name', colors(change.name));
-        t.cell('Type', colors(change.type));
-        t.cell('Replace', colors(change.replacement.toString()));
+        t.cell('Action', colorize(change.action));
+        t.cell('Name', colorize(change.name));
+        t.cell('Type', colorize(change.type));
+        t.cell('Replace', colorize(change.replacement.toString()));
         t.newRow();
     });
 
     return t.toString();
+}
+
+function requireName(config: CommandOptions): string {
+    if (config.name === undefined) throw new Error('A stack name is required');
+    return config.name;
+}
+
+function isTemplateBody(body: unknown): body is CloudFormationTemplate {
+    return typeof body === 'object' && body !== null;
 }
 
 function stackName(name: string, suffix?: string) {

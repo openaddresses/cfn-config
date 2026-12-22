@@ -3,6 +3,14 @@ All notable changes to this project will be documented in this file. For change 
 
 ## Unreleased
 
+## 9.2.0 - 2026-12-22
+
+- :rocket: `Prompt.confirm` requires an explicit `y` or `n`; an empty or unrecognised answer re-asks instead of falling back to a default. The `defaultValue` argument is removed
+- :bug: Templates read from S3 are decoded with the SDK stream's `transformToString`
+- :arrow_up: Update to TypeScript 7 and `inquirer@16`
+- :rocket: Replace ESLint with strict type-aware `oxlint`
+- :rocket: Update GitHub Actions to their latest versions and publish with npm provenance over OIDC
+
 ## 9.1.1 - 2026-11-02
 
 - :arrow_up: Update to latest deps

@@ -3,6 +3,10 @@ All notable changes to this project will be documented in this file. For change 
 
 ## Unreleased
 
+- :tada: Show ECS rollout progress while monitoring a stack: while an `AWS::ECS::Service` is being created or updated, print the new deployment's running, healthy, pending and failed task counts, the old deployment's running count, stopped tasks with their stop reason and container exit codes, and new ECS service events. Uses `ecs:DescribeServices`, `ecs:ListTasks`, `ecs:DescribeTasks` and `ecs:DescribeTaskDefinition`; ECS errors never interrupt the monitor
+- :rocket: `Actions.monitor` accepts an optional `pollInterval` and `output` stream
+- :arrow_up: Update to `diff@10` and drop `@types/diff`
+
 ## 9.2.0 - 2026-12-22
 
 - :rocket: `Prompt.confirm` requires an explicit `y` or `n`; an empty or unrecognised answer re-asks instead of falling back to a default. The `defaultValue` argument is removed

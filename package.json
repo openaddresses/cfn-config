@@ -35,18 +35,18 @@
     },
     "dependencies": {
         "@aws-sdk/client-cloudformation": "^3.272.0",
+        "@aws-sdk/client-ecs": "^3.272.0",
         "@aws-sdk/client-kms": "^3.272.0",
         "@aws-sdk/client-s3": "^3.272.0",
         "@openaddresses/s3urls": "^4.1.1",
         "colors": "1.4.0",
-        "diff": "^9.0.0",
+        "diff": "^10.0.1",
         "easy-table": "^1.0.0",
         "inquirer": "^16.0.2",
         "json-diff": "^1.0.0",
         "json-stable-stringify": "^1.0.2"
     },
     "devDependencies": {
-        "@types/diff": "^7.0.2",
         "@types/json-diff": "^1.0.0",
         "@types/json-stable-stringify": "^1.0.34",
         "@types/node": "^26.0.0",

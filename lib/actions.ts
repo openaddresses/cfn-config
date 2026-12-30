@@ -4,6 +4,7 @@ import stream from 'stream';
 import { randomUUID } from 'crypto';
 import s3urls from '@openaddresses/s3urls';
 import eventStream from './cfstream.js';
+import ECSRollout from './ecs-rollout.js';
 import Lookup from './lookup.js';
 import type {
     Tag,
@@ -54,6 +55,11 @@ const colors = new Map<string, StatusColor>([
     ['UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS', 'yellow'],
     ['UPDATE_ROLLBACK_IN_PROGRESS', 'yellow']
 ]);
+
+export interface MonitorOptions {
+    pollInterval?: number;
+    output?: NodeJS.WritableStream;
+}
 
 export interface ChangeSetDetail {
     id: string;
@@ -227,11 +233,24 @@ export default class Actions {
      * Monitor a stack throughout a create, delete, or update
      *
      * @param StackName - the full name of the existing stack to update
+     * @param options - monitor options
+     * @param options.pollInterval - milliseconds between polls
+     * @param options.output - stream to write progress to
      */
-    monitor(StackName: string) {
+    monitor(StackName: string, options: MonitorOptions = {}) {
         return new Promise((resolve, reject) => {
-            const events = eventStream(StackName, { ...this.client })
+            const output = options.output ?? process.stdout;
+            const prefix = () => currentTime() + ' ' + this.client.region + ': ';
+
+            const rollout = new ECSRollout({
+                ...this.client,
+                pollInterval: options.pollInterval,
+                write: (msg: string) => { output.write(prefix() + '  ' + msg + '\n'); }
+            });
+
+            const events = eventStream(StackName, { ...this.client, pollInterval: options.pollInterval })
                 .on('error', (err: Error) => {
+                    rollout.stop();
                     reject(new Actions.CloudFormationError(err.message));
                 });
 
@@ -241,11 +260,14 @@ export default class Actions {
                 const color = colors.get(status);
                 let msg = (color ? colorize[color](status) : 'undefined') + ' ' + event.LogicalResourceId;
                 if (event.ResourceStatusReason) msg += ': ' + event.ResourceStatusReason;
-                cb(null, currentTime() + ' ' + this.client.region + ': ' + msg + '\n');
+                void rollout.handle(event).finally(() => { cb(null, prefix() + msg + '\n'); });
             };
 
-            events.pipe(stringify).pipe(process.stdout);
-            stringify.on('end', resolve);
+            events.pipe(stringify).pipe(output, { end: false });
+            stringify.on('end', () => {
+                rollout.stop();
+                resolve(undefined);
+            });
         });
     }
 
